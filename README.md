@@ -60,10 +60,10 @@ agent and frozen PPO on saved validation observations, replacing A2C entirely.
 There are no entropy/target regularizers or `y/z/p/q` loss contributions.
 
 So the agent loss function becomes 
-$$L(\theta) = \mathbb{E}_{s,a \sim \mathbf{\pi}_{\theta}} \left[W_{smooth}(\mathbf{\pi}, \mathbf{\pi}_{\theta}(s)) \right] $$
+$$L(\theta) = \mathbb{E}_{s,a \sim \mathbf{\pi}_{\theta}} \left(W_{smooth}(\mathbf{\pi}, \mathbf{\pi}_{\theta}(s)) \right) $$
 
 The meta loss function becomes
-$$L(\eta) = \mathbb{E}\left[ W_{smooth}(\mathbf{\pi}_{\theta}(s), \mathbf{\pi}_{ppo}(s)) \right]$$
+$$L(\eta) = \mathbb{E}\left( W_{smooth}(\mathbf{\pi}_{\theta}(s), \mathbf{\pi}_{ppo}(s)) \right)$$
 
 So this encourages the meta network to produce targets that result in agents learning a PPO-like policy.
 
