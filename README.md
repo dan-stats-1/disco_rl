@@ -36,9 +36,9 @@ The next thing is to check our next amendment to the existing methodology which 
    the actor-like KDE bank contains that action, while an independent-bank
    comparison isolates self-sample effects. Queries and advantages stay detached.
 
-[Numerical correctness results](results\kde_validation\numerical\validation.png)
-[Statistical accuracy results](results\kde_validation\accuracy\validation.png)
-[Learning usefulness results](results\kde_validation\learning\validation.png)
+[Numerical correctness results](results/kde_validation/numerical/validation.png)
+[Statistical accuracy results](results/kde_validation/accuracy/validation.png)
+[Learning usefulness results](results/kde_validation/learning/validation.png)
 
 ## Experiment 4: Direct PPO policy imitation
 
@@ -47,7 +47,7 @@ To do this we will create an agent and use our frozen PPO policy and then use sm
 
 $$L(\theta) = \mathbb{E}\left[ W_{smooth}(\mathbf{\pi}_{\theta}(s), \mathbf{\pi}_{ppo}(s)) \right]$$
 
-[Imitation learning results](results\continuous_catch_ppo_imitation\learning_curves.png)
+[Imitation learning results](results/continuous_catch_ppo_imitation/learning_curves.png)
 
 ## Experiment 5(a): PPO-guided meta-learning
 
@@ -73,7 +73,7 @@ At the end, three fresh students learn from the **frozen discovered rule**, with
 Their before/after catch rates test whether the rule works beyond the students used to
 train it. PPO is queried only to measure policy distance in these evaluations.
 
-[PPO guided meta-learning results](results\continuous_catch_ppo_meta\learning_curves.png)
+[PPO guided meta-learning results](results/continuous_catch_ppo_meta/learning_curves.png)
 
 The meta network has learnt an effective rule for learning a PPO like policy, however one of the agents begins to 'forget' and the performance declines. I wonder if this agent is essentially being sacrificed to improve the performance of the other agents?
 
