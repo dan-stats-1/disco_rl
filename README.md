@@ -79,6 +79,12 @@ The meta network has learnt an effective rule for learning a PPO like policy, ho
 
 A similar story with the fresh agents, one agent learns really well from the meta network but the others don't learn at all. The agent that learned successfully also 'forgot' and performance declined.
 
+I tried experimenting with larger and smaller learning rates. The thinking being that maybe the learning instability is due to the learning rate. I didn't expect this to be the issue but was a simple check. As expected this didn't really change the results. 
+
+## Experiment 6: Investigating agent contributions
+
+The next thing I'd like to check is how much each agent contributes to the meta updates. If agents gradients are cancelling each other out or contributing too much or too little, this targets being generated that work for some agents but not for others?
+
 # DiscoRL: Discovering State-of-the-art Reinforcement Learning Algorithms
 
 This repository contains accompanying code for the *"Discovering

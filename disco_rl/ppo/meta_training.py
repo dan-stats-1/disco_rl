@@ -17,6 +17,7 @@ import pandas as pd
 from disco_rl import agent as agent_lib
 from disco_rl import types
 from disco_rl import utils
+from disco_rl.ppo.agent_contributions import measure_agent_contributions
 from disco_rl.ppo.imitation import ImitationConfig
 from disco_rl.ppo.imitation import ImitationTrainer
 from disco_rl.ppo.training import PPOResult
@@ -180,6 +181,7 @@ class MetaTrainingResult:
   final_meta_params: hk.Params
   final_params: dict[int, hk.Params]
   adam_diagnostics: pd.DataFrame = field(default_factory=pd.DataFrame)
+  contribution_diagnostics: dict[str, pd.DataFrame] = field(default_factory=dict)
 
 
 def _adam_moment_diagnostics(opt_state, updates, learning_rate, update):
@@ -280,8 +282,18 @@ def _initial_student(trainer, seed):
 def train_meta(
     teacher: PPOResult, agent_settings: config_dict.ConfigDict,
     config: MetaTrainingConfig = MetaTrainingConfig(),
+    *, contribution_every: int | None = None,
 ) -> MetaTrainingResult:
-  """Truncated meta-gradients; experience collection is not differentiated."""
+  """Train with truncated meta-gradients and optional non-committing influence probes.
+
+  ``contribution_every`` probes update 1, interval multiples and the last update.
+  Probes replay exact student/data/RNG snapshots and never change committed steps.
+  """
+  if contribution_every is not None and (
+      isinstance(contribution_every, bool) or not isinstance(contribution_every, int)
+      or contribution_every < 1 or len(config.seeds) < 2
+  ):
+    raise ValueError('Contribution diagnostics require a positive interval and at least two students.')
   trainer = MetaTrainingTrainer(teacher, agent_settings, config)
   meta_params, _ = trainer.agent.update_rule.init_params(
       jax.random.PRNGKey(config.meta_seed)
@@ -290,11 +302,17 @@ def train_meta(
   opt_state = trainer.meta_optimizer.init(meta_params)
   states = [_initial_student(trainer, seed) for seed in config.seeds]
   train_rows, eval_rows, adam_rows = [], [], []
+  contribution_rows = {name: [] for name in ('students', 'pairs', 'updates', 'trials')}
+  replay_outer = jax.jit(trainer.outer_loss) if contribution_every is not None else None
   for seed, state in zip(config.seeds, states):
     eval_rows.extend(trainer.evaluation_rows(state[0].params, seed, 0, 0, 'meta_train'))
 
   for update in range(1, config.num_updates + 1):
+    probe_contributions = contribution_every is not None and (
+        update == 1 or update % contribution_every == 0 or update == config.num_updates
+    )
     gradients, logs = [], []
+    problems = {}
     for index, (learner, actor, ts, env_state, key) in enumerate(states):
       rollouts = []
       for _ in range(config.num_inner_steps):
@@ -307,8 +325,11 @@ def train_meta(
       validation, actor, ts, env_state = trainer.collect_validation(
           learner.params, actor, ts, env_state, valid_key
       )
+      train_rollouts = utils.tree_stack(rollouts)
+      if probe_contributions:
+        problems[config.seeds[index]] = (learner, train_rollouts, validation, gradient_key)
       (_, (learner, log)), grad = trainer.gradient(
-          meta_params, learner, utils.tree_stack(rollouts), validation,
+          meta_params, learner, train_rollouts, validation,
           gradient_key,
       )
       gradients.append(grad)
@@ -318,6 +339,19 @@ def train_meta(
           jax.lax.stop_gradient, (learner, actor, ts, env_state, key)
       )
     grad = jax.tree.map(lambda *xs: jnp.stack(xs).mean(0), *gradients)
+    if probe_contributions:
+      def evaluate_contribution(eta, seed):
+        assert replay_outer is not None
+        return replay_outer(eta, *problems[seed])[0]
+
+      measured = measure_agent_contributions(
+          meta_params, gradients, config.seeds,
+          [float(log['meta_loss']) for log in logs],
+          trainer.meta_optimizer, opt_state, evaluate_contribution, update=update,
+      )
+      for name, rows in measured.items():
+        contribution_rows[name].extend(rows)
+      print(f'Agent contribution probe complete at outer update {update}.')
     updates, opt_state = trainer.meta_optimizer.update(grad, opt_state, meta_params)
     adam_summary = _adam_moment_diagnostics(
         opt_state, updates, config.meta_learning_rate, update
@@ -383,6 +417,8 @@ def train_meta(
       pd.DataFrame(fresh_rows), initial_meta_params, meta_params,
       {seed: state[0].params for seed, state in zip(config.seeds, states)},
       pd.DataFrame(adam_rows),
+      {name: pd.DataFrame(rows) for name, rows in contribution_rows.items()}
+      if contribution_every is not None else {},
   )
 
 
