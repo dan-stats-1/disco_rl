@@ -182,6 +182,29 @@ class MetaTrainingResult:
   final_params: dict[int, hk.Params]
   adam_diagnostics: pd.DataFrame = field(default_factory=pd.DataFrame)
   contribution_diagnostics: dict[str, pd.DataFrame] = field(default_factory=dict)
+  aggregation_diagnostics: pd.DataFrame = field(default_factory=pd.DataFrame)
+
+
+def _aggregate_meta_gradients(gradients, mode, norm_floor):
+  """Balance whole student gradient trees; never renormalise the resulting mean."""
+  if mode not in ('raw', 'normalised') or not np.isfinite(norm_floor) or norm_floor <= 0:
+    raise ValueError('Use raw/normalised aggregation and a positive finite norm floor.')
+  norms = [
+      float(np.sqrt(sum(
+          np.square(np.asarray(leaf, dtype=np.float64)).sum()
+          for leaf in jax.tree.leaves(gradient)
+      )))
+      for gradient in gradients
+  ]
+  if not np.isfinite(norms).all():
+    raise FloatingPointError('Non-finite per-agent meta-gradient norm.')
+  contributions = (
+      [jax.tree.map(lambda g: g / max(norm, norm_floor), gradient)
+       for gradient, norm in zip(gradients, norms)]
+      if mode == 'normalised' else gradients
+  )
+  average = jax.tree.map(lambda *xs: jnp.stack(xs).mean(0), *contributions)
+  return average, norms
 
 
 def _adam_moment_diagnostics(opt_state, updates, learning_rate, update):
@@ -283,12 +306,22 @@ def train_meta(
     teacher: PPOResult, agent_settings: config_dict.ConfigDict,
     config: MetaTrainingConfig = MetaTrainingConfig(),
     *, contribution_every: int | None = None,
+    gradient_aggregation: str = 'raw', gradient_norm_floor: float = 1e-8,
 ) -> MetaTrainingResult:
   """Train with truncated meta-gradients and optional non-committing influence probes.
 
   ``contribution_every`` probes update 1, interval multiples and the last update.
   Probes replay exact student/data/RNG snapshots and never change committed steps.
+  Normalised aggregation gives each nonzero above-floor student gradient unit
+  whole-tree norm before averaging. Clipping and Adam are otherwise unchanged.
   """
+  if (
+      gradient_aggregation not in ('raw', 'normalised')
+      or not math.isfinite(gradient_norm_floor) or gradient_norm_floor <= 0
+  ):
+    raise ValueError('Use raw/normalised aggregation and a positive finite norm floor.')
+  if contribution_every is not None and gradient_aggregation != 'raw':
+    raise ValueError('Leave-one-out contribution probes currently describe raw averaging only.')
   if contribution_every is not None and (
       isinstance(contribution_every, bool) or not isinstance(contribution_every, int)
       or contribution_every < 1 or len(config.seeds) < 2
@@ -302,8 +335,8 @@ def train_meta(
   opt_state = trainer.meta_optimizer.init(meta_params)
   states = [_initial_student(trainer, seed) for seed in config.seeds]
   train_rows, eval_rows, adam_rows = [], [], []
+  aggregation_rows = []
   contribution_rows = {name: [] for name in ('students', 'pairs', 'updates', 'trials')}
-  replay_outer = jax.jit(trainer.outer_loss) if contribution_every is not None else None
   for seed, state in zip(config.seeds, states):
     eval_rows.extend(trainer.evaluation_rows(state[0].params, seed, 0, 0, 'meta_train'))
 
@@ -338,11 +371,23 @@ def train_meta(
       states[index] = jax.tree.map(
           jax.lax.stop_gradient, (learner, actor, ts, env_state, key)
       )
-    grad = jax.tree.map(lambda *xs: jnp.stack(xs).mean(0), *gradients)
+    grad, raw_norms = _aggregate_meta_gradients(
+        gradients, gradient_aggregation, gradient_norm_floor
+    )
+    for seed, norm in zip(config.seeds, raw_norms):
+      aggregation_rows.append(dict(
+          update=update, seed=seed, mode=gradient_aggregation,
+          raw_gradient_norm=norm, norm_floor=gradient_norm_floor,
+          below_floor=norm < gradient_norm_floor,
+          contribution_norm=norm / max(norm, gradient_norm_floor)
+          if gradient_aggregation == 'normalised' else norm,
+      ))
     if probe_contributions:
       def evaluate_contribution(eta, seed):
-        assert replay_outer is not None
-        return replay_outer(eta, *problems[seed])[0]
+        # Reuse the training executable: a separately compiled forward pass can
+        # round differently through sensitive multi-step learner updates.
+        (loss, _), _ = trainer.gradient(eta, *problems[seed])
+        return loss
 
       measured = measure_agent_contributions(
           meta_params, gradients, config.seeds,
@@ -419,6 +464,7 @@ def train_meta(
       pd.DataFrame(adam_rows),
       {name: pd.DataFrame(rows) for name, rows in contribution_rows.items()}
       if contribution_every is not None else {},
+      pd.DataFrame(aggregation_rows),
   )
 
 
@@ -460,6 +506,8 @@ def save_meta_results(result: MetaTrainingResult, output_dir: Path) -> Figure:
   result.training.to_csv(output_dir / 'training.csv', index=False)
   result.evaluation.to_csv(output_dir / 'evaluation.csv', index=False)
   result.fresh_evaluation.to_csv(output_dir / 'fresh_evaluation.csv', index=False)
+  if not result.aggregation_diagnostics.empty:
+    result.aggregation_diagnostics.to_csv(output_dir / 'gradient_aggregation.csv', index=False)
   fig.savefig(output_dir / 'learning_curves.png', dpi=150)
   if not result.adam_diagnostics.empty:
     result.adam_diagnostics.to_csv(output_dir / 'adam_diagnostics.csv', index=False)

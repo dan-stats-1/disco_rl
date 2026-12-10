@@ -49,7 +49,12 @@ def measure_agent_contributions(
     if not np.isfinite((reference, observed)).all():
       raise FloatingPointError(f'Non-finite baseline for contribution student {seed}.')
     if abs(observed - reference) > tolerance:
-      raise RuntimeError(f'Student {seed} contribution replay does not match its training loss.')
+      raise RuntimeError(
+          f'Student {seed} contribution replay does not match its training loss '
+          f'at outer update {update}: training={reference:.9g}, '
+          f'replay={observed:.9g}, absolute_error={abs(observed - reference):.9g}, '
+          f'tolerance={tolerance:.9g}.'
+      )
     baselines.append(observed)
 
   def cosine(left, right):

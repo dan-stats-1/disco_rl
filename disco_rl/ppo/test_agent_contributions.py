@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import jax
 import jax.numpy as jnp
@@ -16,7 +16,6 @@ import numpy as np
 import optax
 import pandas as pd
 
-from disco_rl.ppo import agent_contributions
 from disco_rl.ppo import meta_training
 from disco_rl.ppo import PPOConfig, train_ppo
 from disco_rl.ppo.agent_contributions import measure_agent_contributions
@@ -145,7 +144,23 @@ class RealContributionTrainingTest(unittest.TestCase):
     before_teacher = jax.tree.map(lambda x: np.array(x, copy=True), teacher.final_params)
     with redirect_stdout(StringIO()):
       baseline = train_meta(teacher, settings, config)
+    trainers = []
+    trainer_class = meta_training.MetaTrainingTrainer
+
+    def instrument_trainer(*args):
+      trainer = trainer_class(*args)
+      trainer.gradient = Mock(wraps=trainer.gradient)
+      trainers.append(trainer)
+      return trainer
+
+    with (
+        patch.object(meta_training, 'MetaTrainingTrainer', side_effect=instrument_trainer),
+        redirect_stdout(StringIO()),
+    ):
       monitored = train_meta(teacher, settings, config, contribution_every=2)
+    # Each checkpoint reuses the actual differentiated training executable for
+    # every baseline and candidate, not an independently compiled forward pass.
+    self.assertEqual(trainers[0].gradient.call_count, 3 * (2 + 2 + 3 * 2))
     self.assertEqual(baseline.contribution_diagnostics, {})
     for original, measured in (
         (baseline.training, monitored.training),
